@@ -1,0 +1,9 @@
+{
+  "name": "ねこ掛け合い動画メーカー",
+  "short_name": "ねこ掛け合い",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#fff7ed",
+  "theme_color": "#fff7ed",
+  "lang": "ja"
+}
