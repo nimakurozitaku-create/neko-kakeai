@@ -331,11 +331,13 @@ function renderScenes() {
 
     box.append(el('div', { class: 'scene', 'data-scene': scene.id }, [
       el('div', { class: 'scene-head' }, [
-        el('img', { src: scene.thumb || scene.url, alt: `${scene.kind === 'video' ? '動画' : '写真'}${index + 1}` }),
+        scene.kind === 'video'
+          ? scene.media
+          : el('img', { src: scene.url, alt: `写真${index + 1}` }),
         el('div', {}, [
           el('div', { class: 'scene-title' },
             scene.kind === 'video'
-              ? `🎞 動画 ${index + 1}（${Math.round(scene.media.duration)}秒）`
+              ? `🎞 動画 ${index + 1}（全体 ${fmtTime(scene.media.duration)}）`
               : `📷 写真 ${index + 1}`),
           el('div', { class: 'scene-tools' }, [
             el('button', { class: 'small-btn', onclick: () => moveScene(index, -1) }, '⬆ 前へ'),
@@ -360,11 +362,90 @@ function renderScenes() {
             : null,
         ]),
       ]),
+      scene.kind === 'video' ? trimPanel(scene) : null,
       lines,
       isRecHere ? el('p', { class: 'hint live-caption' }, recorder.active.text || '（録音中…話してください）') : null,
       recButtons,
     ]));
   });
+}
+
+/* ---------- 動画の切り取り ---------- */
+
+const MIN_SEG = 0.5; // 切り取りの最短（秒）
+
+function segLen(scene) {
+  return Math.max(MIN_SEG, scene.trimEnd - scene.trimStart);
+}
+
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
+}
+
+function seekPreview(scene, sec) {
+  if (state.busy) return;
+  const v = scene.media;
+  v.pause();
+  v.currentTime = sec;
+}
+
+function previewTrim(scene) {
+  if (state.busy) return;
+  const v = scene.media;
+  getAudioCtx().resume();
+  v.currentTime = scene.trimStart;
+  v.play().catch(() => {});
+  const check = () => {
+    if (v.paused) return;
+    if (v.currentTime >= scene.trimEnd) {
+      v.pause();
+      v.currentTime = scene.trimStart;
+      return;
+    }
+    requestAnimationFrame(check);
+  };
+  requestAnimationFrame(check);
+}
+
+function trimPanel(scene) {
+  const dur = scene.media.duration;
+  const label = el('div', { class: 'trim-label' });
+  const update = () => {
+    label.textContent = `使う部分：${fmtTime(scene.trimStart)} 〜 ${fmtTime(scene.trimEnd)}（${segLen(scene).toFixed(1)}秒）`;
+  };
+  const slider = (which) => el('input', {
+    type: 'range', min: '0', max: String(dur), step: '0.1',
+    value: String(which === 'start' ? scene.trimStart : scene.trimEnd),
+    oninput: (e) => {
+      const v = parseFloat(e.target.value);
+      if (which === 'start') {
+        scene.trimStart = Math.max(0, Math.min(v, scene.trimEnd - MIN_SEG));
+        e.target.value = scene.trimStart;
+        seekPreview(scene, scene.trimStart);
+      } else {
+        scene.trimEnd = Math.min(dur, Math.max(v, scene.trimStart + MIN_SEG));
+        e.target.value = scene.trimEnd;
+        seekPreview(scene, scene.trimEnd);
+      }
+      update();
+    },
+  });
+  update();
+  return el('div', { class: 'trim' }, [
+    el('div', { class: 'trim-title' }, '✂️ 使う部分を選ぶ'),
+    el('label', { class: 'trim-row' }, [el('span', {}, '開始'), slider('start')]),
+    el('label', { class: 'trim-row' }, [el('span', {}, '終了'), slider('end')]),
+    label,
+    el('div', { class: 'scene-tools' }, [
+      el('button', { class: 'small-btn', onclick: () => previewTrim(scene) }, '▶ この範囲を再生'),
+      el('button', {
+        class: 'small-btn',
+        onclick: () => { scene.trimStart = 0; scene.trimEnd = dur; seekPreview(scene, 0); renderScenes(); },
+      }, '全部使う'),
+    ]),
+  ]);
 }
 
 function renderSpeakerSettings() {
@@ -404,7 +485,7 @@ function buildTimeline() {
       items.push({ scene, line, start: t, dur });
       t += dur + LINE_GAP;
     }
-    const base = scene.kind === 'video' ? scene.media.duration : SCENE_MIN;
+    const base = scene.kind === 'video' ? segLen(scene) : SCENE_MIN;
     t = Math.max(t - (scene.lines.length ? LINE_GAP : 0) + SCENE_TAIL, start + base);
     scenes.push({ scene, start, end: t });
   }
@@ -567,7 +648,7 @@ function resetVideos() {
   for (const s of state.scenes) {
     if (s.kind !== 'video') continue;
     s.media.pause();
-    s.media.currentTime = Math.min(0.1, s.media.duration / 2);
+    s.media.currentTime = s.trimStart;
   }
 }
 
@@ -577,12 +658,13 @@ function syncVideos(tl, t) {
     const v = e.scene.media;
     const active = t >= e.start && t < e.end;
     if (active) {
-      const want = (t - e.start) % v.duration;
+      if (v.seeking) continue;
+      const want = e.scene.trimStart + ((t - e.start) % segLen(e.scene));
       if (v.paused) {
         v.currentTime = want;
         v.play().catch(() => {});
-      } else if (Math.abs(v.currentTime - want) > 0.5 && want > 0.5 && want < v.duration - 0.5) {
-        v.currentTime = want; // ずれが大きいときだけ合わせ直す
+      } else if (v.currentTime >= e.scene.trimEnd - 0.02 || Math.abs(v.currentTime - want) > 0.5) {
+        v.currentTime = want; // 終わりに来たら開始に戻す／ずれが大きいときは合わせ直す
       }
     } else if (!v.paused) {
       v.pause();
@@ -750,9 +832,15 @@ $('photoInput').addEventListener('change', async (e) => {
     try {
       if (file.type.startsWith('video/')) {
         const { video, url, thumb } = await loadVideo(file);
-        state.scenes.push({ id: newId(), kind: 'video', media: video, url, thumb, volume: 0.7, lines: [] });
+        video.className = 'thumb';
+        video.muted = false;
+        const trimEnd = Math.min(video.duration, 60);
+        state.scenes.push({
+          id: newId(), kind: 'video', media: video, url, thumb, volume: 0.7, lines: [],
+          trimStart: 0, trimEnd,
+        });
         if (video.duration > 60) {
-          setStatus('長い動画は書き出しに時間がかかります（60秒以内がおすすめです）');
+          setStatus('長い動画なので、最初の60秒を選んでいます。「✂️ 使う部分を選ぶ」で変えられます');
         }
       } else {
         const { img, url } = await loadImage(file);

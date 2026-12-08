@@ -131,3 +131,13 @@ button, .big-btn {
 .footer { text-align: center; color: var(--muted); font-size: .78rem; padding: 8px 16px 32px; }
 .row.volume { font-size: .85rem; margin-top: 8px; }
 .row.volume input { width: 110px; }
+.scene-head video.thumb {
+  width: 90px; height: 120px; object-fit: cover; border-radius: 10px; flex-shrink: 0; background: #000;
+}
+.trim {
+  margin-top: 10px; padding: 10px; border-radius: 12px; background: #fff; border: 1px dashed var(--border);
+}
+.trim-title { font-weight: 700; font-size: .9rem; margin-bottom: 4px; }
+.trim-row { display: grid; grid-template-columns: 3em 1fr; align-items: center; gap: 6px; min-height: 40px; }
+.trim-row input[type=range] { width: 100%; height: 32px; }
+.trim-label { font-size: .85rem; color: var(--accent-dark); font-weight: 700; margin: 4px 0; }
