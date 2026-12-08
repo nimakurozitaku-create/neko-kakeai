@@ -63,6 +63,21 @@ function loadImage(file) {
   });
 }
 
+function videoErrorText(err) {
+  const code = err && err.code;
+  if (code === 4) {
+    return 'この動画の形式に、このブラウザが対応していないようです。\n' +
+      'スマホのカメラ設定で「HEVC」「高効率動画」をオフにして撮った動画だと読み込めることが多いです。';
+  }
+  if (code === 3) return '動画のデータを読み取る途中でエラーになりました。';
+  return '動画を開けませんでした。';
+}
+
+function isVideoFile(file) {
+  return (file.type || '').startsWith('video/') ||
+    /\.(mp4|m4v|mov|webm|3gp|3g2|mkv|avi)$/i.test(file.name || '');
+}
+
 function loadVideo(file) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
@@ -71,30 +86,70 @@ function loadVideo(file) {
     v.setAttribute('playsinline', '');
     v.preload = 'auto';
     v.loop = true;
+    v.muted = true; // 読み込み中は消音（あとで戻す）
     let done = false;
-    const finish = () => {
+    let fixingDuration = false;
+
+    const ok = () => {
+      if (done || fixingDuration) return;
+      if (!isFinite(v.duration) || !(v.duration > 0)) return;
+      if (v.readyState < 2) return; // まだ1コマ目が読めていない
+      done = true;
+      clearTimeout(nudgeTimer);
+      clearTimeout(failTimer);
+      v.pause();
+      v.muted = false;
+      resolve({ video: v, url });
+    };
+    const fail = (msg) => {
       if (done) return;
       done = true;
-      let thumb = '';
-      try {
-        const c = document.createElement('canvas');
-        c.width = 180; c.height = 240;
-        const cg = c.getContext('2d');
-        const ir = v.videoWidth / v.videoHeight;
-        let dw = 180, dh = 180 / ir;
-        if (dh < 240) { dh = 240; dw = 240 * ir; }
-        cg.drawImage(v, (180 - dw) / 2, (240 - dh) / 2, dw, dh);
-        thumb = c.toDataURL('image/jpeg', 0.7);
-      } catch (_) {}
-      resolve({ video: v, url, thumb });
+      clearTimeout(nudgeTimer);
+      clearTimeout(failTimer);
+      URL.revokeObjectURL(url);
+      reject(new Error(msg));
     };
-    v.onloadedmetadata = () => {
-      v.currentTime = Math.min(0.1, (v.duration || 1) / 2);
-    };
-    v.onseeked = () => { v.onseeked = null; finish(); };
-    v.onerror = () => reject(new Error('動画を読み込めませんでした'));
-    setTimeout(() => { if (v.readyState >= 2) finish(); }, 8000);
+
+    v.addEventListener('loadedmetadata', () => {
+      if (!isFinite(v.duration)) {
+        // 長さが「不明」の動画は、いったん最後まで飛ばして長さを確定させる
+        fixingDuration = true;
+        v.currentTime = 1e7;
+        return;
+      }
+      v.currentTime = Math.min(0.1, v.duration / 2);
+    });
+    v.addEventListener('durationchange', () => {
+      if (fixingDuration && isFinite(v.duration)) {
+        fixingDuration = false;
+        v.currentTime = Math.min(0.1, v.duration / 2);
+      }
+    });
+    v.addEventListener('loadeddata', ok);
+    v.addEventListener('canplay', ok);
+    v.addEventListener('seeked', ok);
+    v.addEventListener('error', () => fail(videoErrorText(v.error)));
+
+    // 機種によっては再生しないと1コマ目を読まないので、消音で少しだけ再生してみる
+    const nudgeTimer = setTimeout(() => {
+      if (done) return;
+      const pr = v.play();
+      if (pr && pr.then) pr.then(() => { v.pause(); ok(); }).catch(() => {});
+    }, 2500);
+    const failTimer = setTimeout(() => {
+      if (v.readyState >= 1 && isFinite(v.duration) && v.duration > 0) {
+        fixingDuration = false;
+        done = true;
+        clearTimeout(nudgeTimer);
+        v.muted = false;
+        resolve({ video: v, url });
+      } else {
+        fail('読み込みに時間がかかりすぎました（動画が大きすぎるか、形式に対応していない可能性があります）。');
+      }
+    }, 20000);
+
     v.src = url;
+    v.load();
   });
 }
 
@@ -828,29 +883,39 @@ async function shareVideo() {
 $('photoInput').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
-  for (const file of files) {
+  const problems = [];
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const sizeMB = (file.size / 1024 / 1024).toFixed(1);
     try {
-      if (file.type.startsWith('video/')) {
-        const { video, url, thumb } = await loadVideo(file);
+      if (isVideoFile(file)) {
+        setStatus(`動画を読み込んでいます…（${i + 1}/${files.length}）`);
+        const { video, url } = await loadVideo(file);
         video.className = 'thumb';
-        video.muted = false;
         const trimEnd = Math.min(video.duration, 60);
         state.scenes.push({
-          id: newId(), kind: 'video', media: video, url, thumb, volume: 0.7, lines: [],
+          id: newId(), kind: 'video', media: video, url, volume: 0.7, lines: [],
           trimStart: 0, trimEnd,
         });
         if (video.duration > 60) {
-          setStatus('長い動画なので、最初の60秒を選んでいます。「✂️ 使う部分を選ぶ」で変えられます');
+          problems.push(`「${file.name}」は長い動画なので、最初の60秒を選んでいます（「✂️ 使う部分を選ぶ」で変えられます）`);
         }
       } else {
+        setStatus(`写真を読み込んでいます…（${i + 1}/${files.length}）`);
         const { img, url } = await loadImage(file);
         state.scenes.push({ id: newId(), kind: 'image', media: img, url, lines: [] });
       }
     } catch (err) {
-      alert(`${file.name} を読み込めませんでした`);
+      console.error(err);
+      problems.push(
+        `「${file.name}」を読み込めませんでした。\n${err.message}\n` +
+        `（種類: ${file.type || '不明'} / 大きさ: ${sizeMB}MB）`,
+      );
     }
+    renderScenes();
   }
-  renderScenes();
+  setStatus('');
+  if (problems.length) alert(problems.join('\n\n'));
   drawFrame(0);
 });
 
