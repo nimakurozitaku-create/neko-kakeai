@@ -63,6 +63,41 @@ function loadImage(file) {
   });
 }
 
+function loadVideo(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.preload = 'auto';
+    v.loop = true;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      let thumb = '';
+      try {
+        const c = document.createElement('canvas');
+        c.width = 180; c.height = 240;
+        const cg = c.getContext('2d');
+        const ir = v.videoWidth / v.videoHeight;
+        let dw = 180, dh = 180 / ir;
+        if (dh < 240) { dh = 240; dw = 240 * ir; }
+        cg.drawImage(v, (180 - dw) / 2, (240 - dh) / 2, dw, dh);
+        thumb = c.toDataURL('image/jpeg', 0.7);
+      } catch (_) {}
+      resolve({ video: v, url, thumb });
+    };
+    v.onloadedmetadata = () => {
+      v.currentTime = Math.min(0.1, (v.duration || 1) / 2);
+    };
+    v.onseeked = () => { v.onseeked = null; finish(); };
+    v.onerror = () => reject(new Error('動画を読み込めませんでした'));
+    setTimeout(() => { if (v.readyState >= 2) finish(); }, 8000);
+    v.src = url;
+  });
+}
+
 function decodeAudio(arrayBuffer) {
   const ctx = getAudioCtx();
   return new Promise((resolve, reject) => {
@@ -296,21 +331,33 @@ function renderScenes() {
 
     box.append(el('div', { class: 'scene', 'data-scene': scene.id }, [
       el('div', { class: 'scene-head' }, [
-        el('img', { src: scene.url, alt: `写真${index + 1}` }),
+        el('img', { src: scene.thumb || scene.url, alt: `${scene.kind === 'video' ? '動画' : '写真'}${index + 1}` }),
         el('div', {}, [
-          el('div', { class: 'scene-title' }, `写真 ${index + 1}`),
+          el('div', { class: 'scene-title' },
+            scene.kind === 'video'
+              ? `🎞 動画 ${index + 1}（${Math.round(scene.media.duration)}秒）`
+              : `📷 写真 ${index + 1}`),
           el('div', { class: 'scene-tools' }, [
             el('button', { class: 'small-btn', onclick: () => moveScene(index, -1) }, '⬆ 前へ'),
             el('button', { class: 'small-btn', onclick: () => moveScene(index, 1) }, '⬇ 後ろへ'),
             el('button', {
               class: 'small-btn danger',
               onclick: () => {
-                if (!confirm('この写真と、入れた声を削除しますか？')) return;
+                if (!confirm('この写真（動画）と、入れた声を削除しますか？')) return;
                 state.scenes.splice(index, 1);
                 renderScenes();
               },
             }, '削除'),
           ]),
+          scene.kind === 'video'
+            ? el('label', { class: 'row volume' }, [
+              '元の音',
+              el('input', {
+                type: 'range', min: '0', max: '1', step: '0.05', value: String(scene.volume),
+                oninput: (e) => { scene.volume = parseFloat(e.target.value); },
+              }),
+            ])
+            : null,
         ]),
       ]),
       lines,
@@ -357,7 +404,8 @@ function buildTimeline() {
       items.push({ scene, line, start: t, dur });
       t += dur + LINE_GAP;
     }
-    t = Math.max(t - (scene.lines.length ? LINE_GAP : 0) + SCENE_TAIL, start + SCENE_MIN);
+    const base = scene.kind === 'video' ? scene.media.duration : SCENE_MIN;
+    t = Math.max(t - (scene.lines.length ? LINE_GAP : 0) + SCENE_TAIL, start + base);
     scenes.push({ scene, start, end: t });
   }
   return { scenes, items, total: t };
@@ -366,7 +414,10 @@ function buildTimeline() {
 /* ---------- 描画 ---------- */
 
 function drawCover(img, scale, panX, panY, alpha) {
-  const ir = img.naturalWidth / img.naturalHeight;
+  const iw = img.videoWidth || img.naturalWidth;
+  const ih = img.videoHeight || img.naturalHeight;
+  if (!iw || !ih) return;
+  const ir = iw / ih;
   const cr = W / H;
   let dw, dh;
   if (ir > cr) { dh = H * scale; dw = dh * ir; } else { dw = W * scale; dh = dw / ir; }
@@ -378,11 +429,15 @@ function drawCover(img, scale, panX, panY, alpha) {
 }
 
 function drawScene(entry, index, t, alpha) {
+  if (entry.scene.kind === 'video') {
+    drawCover(entry.scene.media, 1, 0, 0, alpha); // 動画はズームせずそのまま
+    return;
+  }
   const p = Math.min(1, Math.max(0, (t - entry.start) / (entry.end - entry.start)));
   const zoomIn = index % 2 === 0;
   const scale = zoomIn ? 1.0 + 0.12 * p : 1.12 - 0.12 * p;
   const panX = (index % 3 - 1) * 0.6 * (p - 0.5);
-  drawCover(entry.scene.img, scale, panX, 0, alpha);
+  drawCover(entry.scene.media, scale, panX, 0, alpha);
 }
 
 function wrapText(text, maxWidth) {
@@ -492,6 +547,49 @@ function pickVideoMime() {
   return list.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 }
 
+/* 動画の音を WebAudio に通す（1つの動画につき1回だけ作れる） */
+function connectVideoAudio(scene, master) {
+  const ctx = getAudioCtx();
+  if (!scene.audioGain) {
+    scene.audioGain = ctx.createGain();
+    try {
+      ctx.createMediaElementSource(scene.media).connect(scene.audioGain);
+    } catch (e) {
+      console.warn('動画の音を取り込めませんでした', e);
+    }
+  }
+  scene.audioGain.disconnect();
+  scene.audioGain.gain.value = scene.volume;
+  scene.audioGain.connect(master);
+}
+
+function resetVideos() {
+  for (const s of state.scenes) {
+    if (s.kind !== 'video') continue;
+    s.media.pause();
+    s.media.currentTime = Math.min(0.1, s.media.duration / 2);
+  }
+}
+
+function syncVideos(tl, t) {
+  for (const e of tl.scenes) {
+    if (e.scene.kind !== 'video') continue;
+    const v = e.scene.media;
+    const active = t >= e.start && t < e.end;
+    if (active) {
+      const want = (t - e.start) % v.duration;
+      if (v.paused) {
+        v.currentTime = want;
+        v.play().catch(() => {});
+      } else if (Math.abs(v.currentTime - want) > 0.5 && want > 0.5 && want < v.duration - 0.5) {
+        v.currentTime = want; // ずれが大きいときだけ合わせ直す
+      }
+    } else if (!v.paused) {
+      v.pause();
+    }
+  }
+}
+
 let playing = null;
 
 async function play({ record }) {
@@ -517,6 +615,9 @@ async function play({ record }) {
   master.connect(ctx.destination);
   const dest = record ? ctx.createMediaStreamDestination() : null;
   if (dest) master.connect(dest);
+
+  resetVideos();
+  for (const e of tl.scenes) if (e.scene.kind === 'video') connectVideoAudio(e.scene, master);
 
   const lead = 0.4;
   const t0 = ctx.currentTime + lead;
@@ -568,6 +669,7 @@ async function play({ record }) {
   }
 
   function finish() {
+    resetVideos();
     state.busy = false;
     playing = null;
     $('previewBtn').disabled = false;
@@ -581,6 +683,7 @@ async function play({ record }) {
     const end = tl.total + 0.2;
     const tick = () => {
       const t = ctx.currentTime - t0;
+      if (t >= 0) syncVideos(tl, t);
       drawFrame(Math.max(0, t), tl);
       if (record) setStatus(`書き出し中… ${Math.min(100, Math.floor((Math.max(0, t) / end) * 100))}%`);
       if (t < end) {
@@ -645,8 +748,16 @@ $('photoInput').addEventListener('change', async (e) => {
   e.target.value = '';
   for (const file of files) {
     try {
-      const { img, url } = await loadImage(file);
-      state.scenes.push({ id: newId(), img, url, lines: [] });
+      if (file.type.startsWith('video/')) {
+        const { video, url, thumb } = await loadVideo(file);
+        state.scenes.push({ id: newId(), kind: 'video', media: video, url, thumb, volume: 0.7, lines: [] });
+        if (video.duration > 60) {
+          setStatus('長い動画は書き出しに時間がかかります（60秒以内がおすすめです）');
+        }
+      } else {
+        const { img, url } = await loadImage(file);
+        state.scenes.push({ id: newId(), kind: 'image', media: img, url, lines: [] });
+      }
     } catch (err) {
       alert(`${file.name} を読み込めませんでした`);
     }

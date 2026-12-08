@@ -129,3 +129,5 @@ button, .big-btn {
 .result video { width: min(100%, 300px); display: block; margin: 12px auto 0; border-radius: 14px; }
 
 .footer { text-align: center; color: var(--muted); font-size: .78rem; padding: 8px 16px 32px; }
+.row.volume { font-size: .85rem; margin-top: 8px; }
+.row.volume input { width: 110px; }

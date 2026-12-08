@@ -12,30 +12,30 @@
 <body>
   <header class="app-header">
     <h1>🐱 ねこ掛け合い動画メーカー</h1>
-    <p class="lead">猫の写真に、ふたりの声と字幕をのせて<br>リール・TikTok用の縦長動画を作ります</p>
+    <p class="lead">猫の写真や動画に、ふたりの声と字幕をのせて<br>リール・TikTok用の縦長動画を作ります</p>
   </header>
 
   <main>
     <!-- 手順1 -->
     <section class="card">
-      <h2><span class="step">1</span>猫の写真をえらぶ</h2>
+      <h2><span class="step">1</span>猫の写真・動画をえらぶ</h2>
       <label class="big-btn primary">
-        📷 写真を追加する
-        <input id="photoInput" type="file" accept="image/*" multiple hidden>
+        📷 写真・動画を追加する
+        <input id="photoInput" type="file" accept="image/*,video/*" multiple hidden>
       </label>
-      <p class="hint">何枚でもOK。1枚ごとに掛け合いを録音できます。</p>
+      <p class="hint">写真と動画をまぜてもOK。1つごとに掛け合いを録音できます。<br>動画は60秒以内がおすすめです。</p>
     </section>
 
     <!-- 手順2 -->
     <section class="card">
-      <h2><span class="step">2</span>写真ごとに声を入れる</h2>
+      <h2><span class="step">2</span>1つずつ声を入れる</h2>
       <p class="hint">
         「🎤 僕」「🎤 嫁」を押すと録音開始、もう一度押すと終了。<br>
         字幕は自動で入ります（うまく入らないときは手で直せます）。<br>
         「💬 ねこ」は猫の心の声（文字だけ）です。
       </p>
       <div id="scenes" class="scenes"></div>
-      <p id="emptyMsg" class="empty">まだ写真がありません。上の「写真を追加する」から選んでください。</p>
+      <p id="emptyMsg" class="empty">まだ写真・動画がありません。上の「写真・動画を追加する」から選んでください。</p>
     </section>
 
     <!-- 手順3 -->
